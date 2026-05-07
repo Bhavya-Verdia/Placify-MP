@@ -7,6 +7,10 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from ml.predictor import predict, load_models
 
+
+OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests", "artifacts")
+
+
 def run_tests():
     load_models()
 
@@ -71,7 +75,8 @@ def run_tests():
         except Exception as e:
             results_list.append({"name": case["name"], "error": str(e)})
 
-    output_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_results.json")
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    output_path = os.path.join(OUTPUT_DIR, "test_results.json")
     with open(output_path, "w") as f:
         json.dump(results_list, f, indent=4)
 

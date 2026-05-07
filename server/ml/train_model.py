@@ -4,6 +4,7 @@ Trains Random Forest models for role, tier, and salary prediction.
 """
 
 import os
+from datetime import datetime, timezone
 
 import joblib
 import numpy as np
@@ -117,6 +118,17 @@ def train_models():
     joblib.dump(role_encoder, os.path.join(model_dir, "role_encoder.joblib"))
     joblib.dump(tier_encoder, os.path.join(model_dir, "tier_encoder.joblib"))
     joblib.dump(FEATURE_COLS, os.path.join(model_dir, "feature_cols.joblib"))
+    joblib.dump(
+        {
+            "version": datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S"),
+            "feature_cols": FEATURE_COLS,
+            "role_accuracy": float(role_acc),
+            "tier_accuracy": float(tier_acc),
+            "salary_mae": float(sal_mae),
+            "salary_r2": float(sal_r2),
+        },
+        os.path.join(model_dir, "metadata.joblib"),
+    )
 
     print(f"[ok] All models saved to {model_dir}")
     print("=" * 60)

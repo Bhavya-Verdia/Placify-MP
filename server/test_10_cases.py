@@ -5,6 +5,10 @@ import json
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from ml.predictor import predict, load_models
 
+
+OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests", "artifacts")
+
+
 def run():
     load_models()
     
@@ -45,7 +49,8 @@ def run():
             results.append({"LeetCode Problems": leetcode_count, "Error": str(e)})
 
     # Dump to JSON to read cleanly
-    output_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_10_results.json")
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    output_path = os.path.join(OUTPUT_DIR, "test_10_results.json")
     with open(output_path, "w") as f:
         json.dump(results, f, indent=4)
 

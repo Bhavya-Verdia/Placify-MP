@@ -1,0 +1,19 @@
+.venv
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache
+.git
+.gitignore
+data/*.db
+data/vectorstore
+data/vectorstore/**
+tests/artifacts
+*.db
+*.log
+# Dev/debug utilities — excluded from production image
+check_db.py
+compare.py
+*.md
+test_*.py

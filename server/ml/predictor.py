@@ -1,15 +1,31 @@
 """
 Placify AI - Prediction Engine
 Loads trained models and generates comprehensive placement predictions.
+Enhanced with RAG (interview questions, company profiles, prep resources)
+and LLM (personalized recommendations) — all with rule-based fallbacks.
 """
 
+import hashlib
+import json
+import logging
 import os
 
 import joblib
 import numpy as np
 
+logger = logging.getLogger("placify.predictor")
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.path.join(BASE_DIR, "models")
+MODEL_FILES = [
+    "role_model.joblib",
+    "tier_model.joblib",
+    "salary_model.joblib",
+    "scaler.joblib",
+    "role_encoder.joblib",
+    "tier_encoder.joblib",
+    "feature_cols.joblib",
+]
 
 role_model = None
 tier_model = None
@@ -18,11 +34,20 @@ scaler = None
 role_encoder = None
 tier_encoder = None
 feature_cols = None
+model_metadata = {"loaded": False, "checksums": {}, "version": "unknown"}
+
+
+def _sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(8192), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def load_models():
     """Load all trained models into memory."""
-    global role_model, tier_model, salary_model, scaler, role_encoder, tier_encoder, feature_cols
+    global role_model, tier_model, salary_model, scaler, role_encoder, tier_encoder, feature_cols, model_metadata
     role_model = joblib.load(os.path.join(MODEL_DIR, "role_model.joblib"))
     tier_model = joblib.load(os.path.join(MODEL_DIR, "tier_model.joblib"))
     salary_model = joblib.load(os.path.join(MODEL_DIR, "salary_model.joblib"))
@@ -30,6 +55,20 @@ def load_models():
     role_encoder = joblib.load(os.path.join(MODEL_DIR, "role_encoder.joblib"))
     tier_encoder = joblib.load(os.path.join(MODEL_DIR, "tier_encoder.joblib"))
     feature_cols = joblib.load(os.path.join(MODEL_DIR, "feature_cols.joblib"))
+    checksums = {}
+    for filename in MODEL_FILES:
+        full_path = os.path.join(MODEL_DIR, filename)
+        if not os.path.exists(full_path):
+            raise FileNotFoundError(f"Required model artifact missing: {filename}")
+        checksums[filename] = _sha256(full_path)
+
+    metadata_path = os.path.join(MODEL_DIR, "metadata.joblib")
+    model_version = "unknown"
+    if os.path.exists(metadata_path):
+        metadata = joblib.load(metadata_path)
+        model_version = str(metadata.get("version", "unknown"))
+
+    model_metadata = {"loaded": True, "checksums": checksums, "version": model_version}
     print("[ok] All ML models loaded successfully.")
 
 
@@ -197,6 +236,131 @@ def get_quick_actions(skill_gaps: list, features: dict) -> list:
     return actions[:3]
 
 
+def get_rag_interview_prep(predicted_role: str, skill_gaps: list) -> dict:
+    """
+    F3: Get interview prep using RAG (curated question bank).
+    Falls back to static INTERVIEW_TIPS if RAG is unavailable.
+    """
+    try:
+        from services.rag_service import get_interview_questions, is_available
+        if is_available():
+            weak_skills = [g["skill"] for g in skill_gaps if g["status"] != "strong"]
+            if not weak_skills:
+                weak_skills = [g["skill"] for g in skill_gaps[:3]]
+
+            rag_results = get_interview_questions(predicted_role, weak_skills, n=8)
+            if rag_results:
+                questions = []
+                for r in rag_results:
+                    questions.append({
+                        "question": r["text"],
+                        "difficulty": r["metadata"].get("difficulty", "medium"),
+                        "hint": r["metadata"].get("tip", ""),
+                        "relevance_score": r.get("score", 0),
+                    })
+
+                # Also keep the static tips as general advice
+                static_tips = INTERVIEW_TIPS.get(predicted_role, INTERVIEW_TIPS["Software Developer"])
+
+                logger.info("interview_prep source=rag questions=%d", len(questions))
+                return {
+                    "tips": static_tips,
+                    "questions": questions,
+                    "source": "rag"
+                }
+    except Exception as e:
+        logger.debug("rag_interview_fallback error=%s", str(e)[:100])
+
+    # Fallback: static tips, no questions
+    return {
+        "tips": INTERVIEW_TIPS.get(predicted_role, INTERVIEW_TIPS["Software Developer"]),
+        "questions": [],
+        "source": "static"
+    }
+
+
+def get_rag_company_insights(predicted_tier: str, predicted_role: str) -> dict:
+    """
+    F9: Get company suggestions using RAG (curated company profiles).
+    Falls back to static COMPANY_SUGGESTIONS if RAG is unavailable.
+    """
+    try:
+        from services.rag_service import get_company_insights, is_available
+        if is_available():
+            rag_results = get_company_insights(predicted_tier, predicted_role, n=6)
+            if rag_results:
+                companies = []
+                details = []
+                for r in rag_results:
+                    meta = r["metadata"]
+                    company_name = meta.get("company", "Unknown")
+                    companies.append(company_name)
+                    details.append({
+                        "company": company_name,
+                        "tier": meta.get("tier", predicted_tier),
+                        "avg_ctc_lpa": meta.get("avg_ctc_lpa", "N/A"),
+                        "interview_rounds": meta.get("interview_rounds", ""),
+                        "focus_areas": meta.get("focus_areas", ""),
+                        "tips": r["text"],
+                    })
+
+                logger.info("company_insights source=rag companies=%d", len(companies))
+                return {
+                    "companies": companies,
+                    "details": details,
+                    "source": "rag"
+                }
+    except Exception as e:
+        logger.debug("rag_company_fallback error=%s", str(e)[:100])
+
+    # Fallback: static company names, no details
+    return {
+        "companies": COMPANY_SUGGESTIONS.get(predicted_tier, []),
+        "details": [],
+        "source": "static"
+    }
+
+
+def enrich_skill_gaps_with_rag(skill_gaps: list, predicted_role: str) -> list:
+    """
+    F2: Enrich skill gap recommendations with RAG-matched prep resources.
+    Falls back to existing static recommendations if RAG is unavailable.
+    """
+    try:
+        from services.rag_service import get_prep_resources, is_available
+        if is_available():
+            enriched = False
+            for gap in skill_gaps:
+                if gap["status"] == "strong":
+                    continue
+
+                resources = get_prep_resources(
+                    skill_name=gap["skill"],
+                    current_score=gap["current_score"],
+                    target_role=predicted_role,
+                    n=3
+                )
+                if resources:
+                    gap["matched_resources"] = [
+                        {
+                            "title": r["metadata"].get("title", ""),
+                            "url": r["metadata"].get("url", ""),
+                            "duration": r["metadata"].get("duration", ""),
+                            "level": r["metadata"].get("level", ""),
+                            "type": r["metadata"].get("type", ""),
+                        }
+                        for r in resources
+                    ]
+                    enriched = True
+
+            if enriched:
+                logger.info("skill_gaps source=rag enriched=true")
+    except Exception as e:
+        logger.debug("rag_skill_enrichment_fallback error=%s", str(e)[:100])
+
+    return skill_gaps
+
+
 def predict(features: dict) -> dict:
     """Generate a comprehensive prediction for a parsed profile."""
     if role_model is None:
@@ -249,10 +413,14 @@ def predict(features: dict) -> dict:
 
     predicted_salary = float(salary_model.predict(feature_vector_scaled)[0])
     lo, hi = tier_salary_bounds.get(predicted_tier, (3.0, 7.0))
+    # Seed RNG from feature vector hash so identical inputs always produce
+    # the same salary prediction — eliminates non-determinism (audit B-05).
+    _rng_seed = int(hashlib.md5(feature_vector.tobytes()).hexdigest(), 16) % (2 ** 31)
+    _rng = np.random.RandomState(_rng_seed)
     if predicted_salary < lo:
-        predicted_salary = lo + abs(np.random.normal(0, 1.5))
+        predicted_salary = lo + abs(_rng.normal(0, 1.5))
     elif predicted_salary > hi:
-        predicted_salary = hi - abs(np.random.normal(0, 3.5))
+        predicted_salary = hi - abs(_rng.normal(0, 3.5))
     predicted_salary = min(hi, max(lo, predicted_salary))
 
     salary_low = round(predicted_salary * 0.85, 2)
@@ -317,8 +485,14 @@ def predict(features: dict) -> dict:
     quick_actions = get_quick_actions(skill_gaps, features)
     overall_confidence = round((role_confidence * 0.5 + tier_confidence * 0.5) * 100, 1)
 
-    companies = COMPANY_SUGGESTIONS.get(predicted_tier, [])
-    tips = INTERVIEW_TIPS.get(predicted_role, INTERVIEW_TIPS["Software Developer"])
+    # ── RAG-enhanced interview prep (F3) ─────────────────────────
+    interview_data = get_rag_interview_prep(predicted_role, skill_gaps)
+
+    # ── RAG-enhanced company suggestions (F9) ────────────────────
+    companies_data = get_rag_company_insights(predicted_tier, predicted_role)
+
+    # ── RAG-enhanced skill recommendations (F2) ──────────────────
+    skill_gaps = enrich_skill_gaps_with_rag(skill_gaps, predicted_role)
 
     return {
         "predicted_role": predicted_role,
@@ -343,6 +517,13 @@ def predict(features: dict) -> dict:
         "ats_feedback": features.get("ats_feedback", []),
         "skill_gaps": skill_gaps,
         "quick_actions": quick_actions,
-        "target_companies": companies,
-        "interview_tips": tips,
+        "target_companies": companies_data["companies"],
+        "interview_tips": interview_data["tips"],
+        "interview_questions": interview_data.get("questions", []),
+        "company_details": companies_data.get("details", []),
+        "ai_enhanced": interview_data.get("source") == "rag" or companies_data.get("source") == "rag",
     }
+
+
+def get_model_metadata() -> dict:
+    return model_metadata

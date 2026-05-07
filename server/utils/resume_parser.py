@@ -3,6 +3,7 @@ Placify AI - Resume Parser
 Extracts text from PDF resumes and derives skill scores using NLTK.
 """
 
+import asyncio
 import io
 import re
 
@@ -63,6 +64,19 @@ SKILL_KEYWORDS = {
     },
 }
 
+SKILL_ALIASES = {
+    "ml": "machine learning",
+    "ai": "artificial intelligence",
+    "nlp": "natural language processing",
+    "cv": "computer vision",
+    "dl": "deep learning",
+    "js": "javascript",
+    "ts": "typescript",
+    "node": "nodejs",
+    "k8s": "kubernetes",
+    "ci/cd": "ci cd",
+}
+
 
 def ensure_nltk_resources():
     """Load or download required NLTK resources on demand."""
@@ -91,8 +105,8 @@ def ensure_nltk_resources():
     NLTK_READY = True
 
 
-def extract_text_from_pdf(file_content: bytes) -> str:
-    """Extract text from PDF bytes."""
+def _pypdf2_extract(file_content: bytes) -> str:
+    """Extract text from PDF bytes using PyPDF2."""
     try:
         reader = PdfReader(io.BytesIO(file_content))
         pages = []
@@ -105,6 +119,37 @@ def extract_text_from_pdf(file_content: bytes) -> str:
         raise ValueError(f"Failed to parse PDF: {str(exc)}") from exc
 
 
+async def extract_text_from_pdf(file_content: bytes) -> str:
+    """Extract text from PDF bytes. Falls back to Gemini Vision for scanned PDFs (F5)."""
+    # Step 1: Try PyPDF2 first (fast, free, no API)
+    try:
+        text = _pypdf2_extract(file_content)
+        if len(text.strip()) >= 50:
+            return text
+    except ValueError:
+        pass  # PyPDF2 failed entirely, try vision below
+
+    # Step 2: PyPDF2 returned too little text — try Gemini Vision (free tier)
+    try:
+        from services import llm_service
+        vision_text = await llm_service.extract_with_vision(file_content)
+        if vision_text and len(vision_text.strip()) >= 50:
+            import logging
+            logging.getLogger("placify.resume").info(
+                "vision_extract_used chars=%d (PyPDF2 failed)", len(vision_text)
+            )
+            return vision_text
+    except Exception as e:
+        import logging
+        logging.getLogger("placify.resume").debug("vision_fallback_failed: %s", str(e)[:100])
+
+    # Step 3: Both failed
+    raise ValueError(
+        "Could not extract text from this PDF. "
+        "It may be a scanned document. Try uploading a text-based PDF."
+    )
+
+
 def count_keyword_matches(text: str, tokens: list[str], lemmatizer: WordNetLemmatizer, keyword: str) -> int:
     """Count matches for both plain and punctuated keywords."""
     normalized_keyword = keyword.lower().strip()
@@ -115,6 +160,13 @@ def count_keyword_matches(text: str, tokens: list[str], lemmatizer: WordNetLemma
     return tokens.count(lemmatizer.lemmatize(normalized_keyword))
 
 
+def normalize_aliases(text: str) -> str:
+    normalized = f" {text.lower()} "
+    for alias, expanded in SKILL_ALIASES.items():
+        normalized = re.sub(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", f" {expanded} ", normalized)
+    return re.sub(r"\s+", " ", normalized).strip()
+
+
 def compute_skill_scores(resume_text: str) -> dict:
     """Compute skill scores using tokenization plus regex matching."""
     ensure_nltk_resources()
@@ -122,6 +174,7 @@ def compute_skill_scores(resume_text: str) -> dict:
     text_lower = resume_text.lower()
     normalized_text = re.sub(r"[^\w\s+#./-]+", " ", text_lower)
     normalized_text = re.sub(r"\s+", " ", normalized_text).strip()
+    normalized_text = normalize_aliases(normalized_text)
 
     raw_tokens = word_tokenize(normalized_text)
     lemmatizer = WordNetLemmatizer()
@@ -268,9 +321,9 @@ def count_advanced_tech(text: str) -> int:
     return sum(1 for keyword in advanced_keywords if keyword in text_lower)
 
 
-def parse_resume(file_content: bytes) -> dict:
+async def parse_resume(file_content: bytes) -> dict:
     """Parse a resume PDF and return extracted model features."""
-    text = extract_text_from_pdf(file_content)
+    text = await extract_text_from_pdf(file_content)
 
     if len(text.strip()) < 50:
         raise ValueError("Could not extract sufficient text from the PDF.")
@@ -285,6 +338,7 @@ def parse_resume(file_content: bytes) -> dict:
         "ats_score": ats["score"],
         "ats_feedback": ats["feedback"],
         "advanced_tech_count": advanced_tech,
+        "_raw_text": text,  # Passed through for LLM analysis (F1), excluded from ML features
         **skill_scores,
         **experience,
     }

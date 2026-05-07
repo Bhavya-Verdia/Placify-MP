@@ -1,0 +1,35 @@
+services:
+  backend:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      - PLACIFY_DB_PATH=/app/data/placify.db
+      # PRODUCTION: set COOKIE_SECURE=true and COOKIE_SAMESITE=strict in .env for HTTPS
+      # PRODUCTION: set CORS_ALLOW_ORIGINS=https://your-domain.com in .env
+    ports:
+      - "5000:5000"
+    volumes:
+      - placify-db:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/api/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+    ports:
+      - "5173:80"
+    depends_on:
+      backend:
+        condition: service_started
+    restart: unless-stopped
+
+volumes:
+  placify-db:

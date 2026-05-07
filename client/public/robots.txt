@@ -1,0 +1,7 @@
+# Placify AI — robots.txt
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /auth/
+
+Sitemap: https://placify.ai/sitemap.xml
