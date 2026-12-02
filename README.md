@@ -1,5 +1,7 @@
 # ⚡ Placify AI - Placement Prediction Platform
 
+> Built by **[Bhavya Verdia](https://bhavyaverdia.me)** · [Portfolio](https://bhavyaverdia.me) · [LinkedIn](https://www.linkedin.com/in/bhavyaverdia) · [GitHub](https://github.com/Bhavya-Verdia)
+
 ## 📌 Project Overview
 Placify AI is an intelligent, full-stack web application designed to help students predict their placement outcomes based on their technical skills, aptitude, and resume strength. By leveraging **Machine Learning (ML)** and **Natural Language Processing (NLP)**, the precise platform analyzes a candidate's profile to predict their most suitable job role, expected company tier, and highly estimated salary range.
 
